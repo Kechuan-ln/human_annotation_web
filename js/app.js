@@ -603,6 +603,24 @@ class App {
                     transformResult.rotation,
                     transformResult.translation
                 );
+
+                // 诊断：检查原始顶点和变换后顶点的范围
+                const minMax = { rawMin: [Infinity, Infinity, Infinity], rawMax: [-Infinity, -Infinity, -Infinity],
+                                transformedMin: [Infinity, Infinity, Infinity], transformedMax: [-Infinity, -Infinity, -Infinity] };
+                for (let i = 0; i < Math.min(100, triangleData.positions.length); i += 3) {
+                    for (let j = 0; j < 3; j++) {
+                        minMax.rawMin[j] = Math.min(minMax.rawMin[j], triangleData.positions[i + j]);
+                        minMax.rawMax[j] = Math.max(minMax.rawMax[j], triangleData.positions[i + j]);
+                        minMax.transformedMin[j] = Math.min(minMax.transformedMin[j], transformedPositions[i + j]);
+                        minMax.transformedMax[j] = Math.max(minMax.transformedMax[j], transformedPositions[i + j]);
+                    }
+                }
+                console.log('App: 顶点范围诊断:', {
+                    rawMin: minMax.rawMin,
+                    rawMax: minMax.rawMax,
+                    transformedMin: minMax.transformedMin,
+                    transformedMax: minMax.transformedMax
+                });
                 console.log('App: 应用位姿变换完成，更新2D视图');
                 // 传递变换后的顶点和三角形索引到2D视图
                 this.view2D.updateProsthesisOverlay({

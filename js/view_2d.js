@@ -243,20 +243,38 @@ class View2D {
 
         console.log(`View2D: 开始绘制三角形，共${triangles.length / 3}个三角形，${positions.length / 3}个顶点`);
 
+        // 诊断：检查输入顶点范围
+        let posMin = [Infinity, Infinity, Infinity], posMax = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < Math.min(100, positions.length); i += 3) {
+            for (let j = 0; j < 3; j++) {
+                posMin[j] = Math.min(posMin[j], positions[i + j]);
+                posMax[j] = Math.max(posMax[j], positions[i + j]);
+            }
+        }
+        console.log('View2D: 输入顶点范围:', { posMin, posMax });
+
         // 预先计算所有顶点的2D投影
         const projected = [];
         let validProjections = 0;
+        let projMin = [Infinity, Infinity], projMax = [-Infinity, -Infinity];
+
         for (let i = 0; i < positions.length; i += 3) {
             const point = [positions[i], positions[i + 1], positions[i + 2]];
             // 使用相机坐标系投影方法（prosthesis顶点已经在相机坐标系中）
             const proj = this._projectPointFromCameraFrame(point);
             if (proj) {
                 // 从像素坐标转换到canvas坐标（与drawMarkers()相同的逻辑）
+                const canvasX = proj[0] * this.scale;
+                const canvasY = proj[1] * this.scale;
                 projected.push({
-                    x: proj[0] * this.scale,
-                    y: proj[1] * this.scale,
+                    x: canvasX,
+                    y: canvasY,
                     valid: true
                 });
+                projMin[0] = Math.min(projMin[0], canvasX);
+                projMin[1] = Math.min(projMin[1], canvasY);
+                projMax[0] = Math.max(projMax[0], canvasX);
+                projMax[1] = Math.max(projMax[1], canvasY);
                 validProjections++;
             } else {
                 projected.push({ valid: false });
@@ -264,6 +282,7 @@ class View2D {
         }
 
         console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点`);
+        console.log('View2D: 投影像素范围:', { projMin, projMax, canvasSize: [this.canvasWidth, this.canvasHeight] });
 
         // 设置三角形的填充和边框样式
         const fillColor = '#ffaa00';
