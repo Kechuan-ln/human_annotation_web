@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>统一Mocap+假肢标注工具</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <!-- 加载提示 -->
+    <div id="loading-overlay" class="loading-overlay">
+        <div class="loading-content">
+            <div class="spinner"></div>
+            <h2 id="loading-text">正在初始化...</h2>
+            <div class="loading-progress">
+                <div id="loading-progress-bar" class="loading-progress-bar"></div>
+            </div>
+            <p id="loading-details">加载数据中...</p>
+        </div>
+    </div>
+
+    <!-- 主界面 -->
+    <div id="main-container" class="main-container">
+        <!-- 顶部控制栏 -->
+        <header class="top-control-bar">
+            <div class="control-group">
+                <h1 class="app-title">统一Mocap+假肢标注工具</h1>
+            </div>
+
+            <div class="control-group">
+                <label>帧:</label>
+                <span id="current-frame-display">0</span>
+                <span>/</span>
+                <span id="total-frames-display">0</span>
+                <input type="range" id="frame-slider" class="frame-slider" min="0" max="0" value="0">
+            </div>
+
+            <div class="control-group frame-range-group">
+                <label>范围:</label>
+                <input type="number" id="input-frame-start" class="input-number-sm" value="0" min="0">
+                <span>~</span>
+                <input type="number" id="input-frame-end" class="input-number-sm" value="0" min="0">
+                <button id="btn-apply-frame-range" class="btn btn-sm">应用</button>
+            </div>
+
+            <div class="control-group">
+                <button id="btn-play" class="btn btn-primary">▶ 播放</button>
+                <button id="btn-prev-frame" class="btn">← 上一帧</button>
+                <button id="btn-next-frame" class="btn">下一帧 →</button>
+            </div>
+
+            <div class="control-group">
+                <button id="btn-load" class="btn">加载</button>
+                <button id="btn-save" class="btn btn-success">保存</button>
+                <button id="btn-export" class="btn">导出</button>
+            </div>
+        </header>
+
+        <!-- 主内容区 -->
+        <div class="content-area">
+            <!-- 左侧边栏：Joint面板 -->
+            <aside class="sidebar sidebar-left">
+                <div class="sidebar-header">
+                    <h2>Joint标注</h2>
+                </div>
+
+                <!-- 模式选择 -->
+                <div class="mode-selector">
+                    <label>
+                        <input type="radio" name="mode" value="JOINT_ANNOTATION" checked>
+                        Joint标注模式
+                    </label>
+                    <label>
+                        <input type="radio" name="mode" value="PROSTHESIS_REGISTRATION">
+                        假肢配准模式
+                    </label>
+                </div>
+
+                <!-- 选择工具 -->
+                <div class="tool-selector">
+                    <h3>选择工具</h3>
+                    <div class="tool-buttons">
+                        <button id="btn-tool-click" class="btn btn-tool active">点击选择</button>
+                        <button id="btn-tool-rectangle" class="btn btn-tool">矩形套索</button>
+                    </div>
+                    <div class="tool-actions">
+                        <button id="btn-clear-selection" class="btn btn-sm">清除选择</button>
+                    </div>
+                </div>
+
+                <!-- Joint列表 -->
+                <div class="joint-list-container">
+                    <h3>Joint列表</h3>
+                    <div id="joint-list" class="joint-list">
+                        <!-- 动态生成 -->
+                    </div>
+                </div>
+
+                <!-- 显示选项 -->
+                <div class="display-options">
+                    <h3>显示选项</h3>
+                    <label>
+                        <input type="checkbox" id="chk-show-human-markers" checked>
+                        显示人体Markers
+                    </label>
+                    <label>
+                        <input type="checkbox" id="chk-show-skeleton" checked>
+                        显示Skeleton
+                    </label>
+                    <label>
+                        <input type="checkbox" id="chk-show-mesh">
+                        显示假肢Mesh
+                    </label>
+                </div>
+
+                <!-- 假肢Marker管理 -->
+                <div class="prosthesis-panel">
+                    <h3>假肢 Marker 集合</h3>
+                    <div class="prosthesis-actions">
+                        <button id="btn-add-prosthesis-markers" class="btn btn-sm">添加选中</button>
+                        <button id="btn-clear-prosthesis-markers" class="btn btn-sm">清空</button>
+                    </div>
+                    <div id="prosthesis-marker-list" class="prosthesis-list">
+                        <span class="placeholder">尚未添加</span>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- 中间：3D视图 -->
+            <div class="view-panel view-3d-panel">
+                <div class="panel-header">
+                    <h3>3D视图</h3>
+                    <div class="view-controls">
+                        <button id="btn-reset-camera-3d" class="btn btn-sm">重置相机</button>
+                    </div>
+                </div>
+                <div id="canvas-3d-container" class="canvas-container"></div>
+                <div class="view-info">
+                    <span id="stats-3d">Markers: 0</span>
+                </div>
+            </div>
+
+            <!-- 右侧：2D视图 + Mesh视图 -->
+            <div class="view-panel view-right-panel">
+                <!-- 2D视图（上） -->
+                <div class="view-2d-container">
+                    <div class="panel-header">
+                        <h3>2D视图</h3>
+                    </div>
+                    <canvas id="canvas-2d" class="canvas-2d"></canvas>
+                    <div class="view-info">
+                        <span id="stats-2d">投影Markers: 0</span>
+                    </div>
+                </div>
+
+                <!-- Mesh视图（下） -->
+                <div class="view-mesh-container">
+                    <div class="panel-header">
+                        <h3>3D Mesh视图</h3>
+                        <div class="view-controls">
+                            <button id="btn-reset-camera-mesh" class="btn btn-sm">重置相机</button>
+                        </div>
+                    </div>
+                    <div id="canvas-mesh-container" class="canvas-container"></div>
+                    <div class="view-info">
+                        <span id="stats-mesh">对应点: 0</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右侧边栏：配准面板 -->
+            <aside class="sidebar sidebar-right">
+            <div class="sidebar-header">
+                <h2>假肢配准</h2>
+            </div>
+
+            <div class="registration-panel">
+                <!-- Step 1: 建立对应点 -->
+                <div class="reg-step">
+                    <h3>Step 1: 建立对应点</h3>
+                    <p class="step-instruction">
+                        左侧3D视图点击假肢marker，右侧Mesh视图点击对应点
+                    </p>
+                    <div class="step-status">
+                        <span>已标注: </span>
+                        <span id="corr-count">0</span>
+                        <span> / 4 (最少3个)</span>
+                    </div>
+                    <div id="corr-list" class="correspondence-list">
+                        <!-- 动态生成 -->
+                    </div>
+                    <div class="step-actions">
+                        <button id="btn-clear-correspondences" class="btn btn-sm">清除所有</button>
+                        <button id="btn-delete-last-corr" class="btn btn-sm">删除最后一个</button>
+                        <button id="btn-debug-validate-correspondences" class="btn btn-sm">自检对应点</button>
+                    </div>
+                    <div class="step-status">
+                        <span id="debug-validate-status" class="muted"></span>
+                    </div>
+                </div>
+
+                <!-- Step 2: 初始配准（PnP） -->
+                <div class="reg-step">
+                    <h3>Step 2: 初始配准（PnP）</h3>
+                    <p class="step-instruction">
+                        基于对应点计算初始位姿
+                    </p>
+                    <div class="step-actions">
+                        <button id="btn-compute-pnp" class="btn btn-primary" disabled>计算PnP配准</button>
+                    </div>
+                    <div class="step-status">
+                        <span>状态: </span>
+                        <span id="pnp-status">⏳ 未计算</span>
+                    </div>
+                </div>
+
+                <!-- Step 3: ICP细化 -->
+                <div class="reg-step">
+                    <h3>Step 3: ICP细化（可选）</h3>
+                    <p class="step-instruction">
+                        使用所有假肢markers细化配准
+                    </p>
+                    <div class="step-actions">
+                        <button id="btn-compute-icp" class="btn btn-primary" disabled>ICP细化配准</button>
+                    </div>
+                    <div class="step-status">
+                        <span>状态: </span>
+                        <span id="icp-status">⏳ 未计算</span>
+                    </div>
+                </div>
+
+                <!-- Step 4: 全局追踪 -->
+                <div class="reg-step">
+                    <h3>Step 4: 全局追踪</h3>
+                    <p class="step-instruction">
+                        Frame-to-frame追踪所有帧
+                    </p>
+                    <div class="frame-range-input">
+                        <label>帧范围: </label>
+                        <input type="number" id="input-global-start-frame" value="0" min="0">
+                        <span> 到 </span>
+                        <input type="number" id="input-global-end-frame" value="5000" min="0">
+                    </div>
+                    <div class="step-actions">
+                        <button id="btn-global-registration" class="btn btn-primary" disabled>全局配准</button>
+                    </div>
+                    <div class="progress-container">
+                        <div id="global-progress-bar" class="progress-bar">
+                            <div id="global-progress-fill" class="progress-fill"></div>
+                            <span id="global-progress-text" class="progress-text">0%</span>
+                        </div>
+                    </div>
+                    <div class="step-status">
+                        <span>平均RMSE: </span>
+                        <span id="global-avg-rmse">-</span>
+                    </div>
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/STLLoader.js"></script>
+
+    <!-- 应用脚本 -->
+    <script src="js/config.js"></script>
+    <script src="js/utils.js"></script>
+    <script src="js/state.js"></script>
+    <script src="js/data_loader.js"></script>
+    <script src="js/joints.js"></script>
+    <script src="js/joint_manager.js"></script>
+    <script src="js/prosthesis_manager.js"></script>
+    <script src="js/joint_ui.js"></script>
+    <script src="js/view_3d.js"></script>
+    <script src="js/view_2d.js"></script>
+    <script src="js/view_mesh.js"></script>
+    <script src="js/selection_tool.js"></script>
+    <script src="js/joint_panel.js"></script>
+    <script src="js/registration_panel.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

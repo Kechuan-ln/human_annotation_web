@@ -1,0 +1,18 @@
+# 统一标注工具 - Python后端依赖
+
+# Web框架
+Flask==2.3.0
+flask-cors==4.0.0
+
+# 数据处理
+numpy==1.23.0
+pandas==2.0.0
+
+# 计算机视觉
+opencv-python==4.6.0.66
+
+# 科学计算
+scipy==1.10.0
+
+# JSON处理
+json5==0.9.14
