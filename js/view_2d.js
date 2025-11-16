@@ -243,23 +243,50 @@ class View2D {
 
         console.log(`View2D: 开始绘制三角形，共${triangles.length / 3}个三角形，${positions.length / 3}个顶点`);
 
-        // 诊断：检查输入顶点范围
+        // 诊断：检查输入顶点范围和Z值分布
         let posMin = [Infinity, Infinity, Infinity], posMax = [-Infinity, -Infinity, -Infinity];
-        for (let i = 0; i < Math.min(100, positions.length); i += 3) {
+        let negativeZCount = 0, tinyZCount = 0;
+        const allZ = [];
+
+        for (let i = 0; i < positions.length; i += 3) {
+            const z = positions[i + 2];
+            allZ.push(z);
+            if (z < 0) negativeZCount++;
+            if (z >= 0 && z <= 1e-3) tinyZCount++;
+
             for (let j = 0; j < 3; j++) {
                 posMin[j] = Math.min(posMin[j], positions[i + j]);
                 posMax[j] = Math.max(posMax[j], positions[i + j]);
             }
         }
+
+        allZ.sort((a, b) => a - b);
         console.log('View2D: 输入顶点范围:', { posMin, posMax });
+        console.log('View2D: Z值诊断:', {
+            negativeZCount: negativeZCount,
+            tinyZCount: tinyZCount,
+            minZ: allZ[0],
+            maxZ: allZ[allZ.length - 1],
+            medianZ: allZ[Math.floor(allZ.length / 2)]
+        });
 
         // 预先计算所有顶点的2D投影
         const projected = [];
         let validProjections = 0;
+        let rejectedByZ = 0;
         let projMin = [Infinity, Infinity], projMax = [-Infinity, -Infinity];
 
         for (let i = 0; i < positions.length; i += 3) {
             const point = [positions[i], positions[i + 1], positions[i + 2]];
+            const z = point[2];
+
+            // 检查Z值，提前拒绝不可见的顶点
+            if (z <= 1e-3) {
+                projected.push({ valid: false });
+                rejectedByZ++;
+                continue;
+            }
+
             // 使用相机坐标系投影方法（prosthesis顶点已经在相机坐标系中）
             const proj = this._projectPointFromCameraFrame(point);
             if (proj) {
@@ -281,7 +308,7 @@ class View2D {
             }
         }
 
-        console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点`);
+        console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点 (Z值太小被拒绝: ${rejectedByZ})`);
         console.log('View2D: 投影像素范围:', { projMin, projMax, canvasSize: [this.canvasWidth, this.canvasHeight] });
 
         // 设置三角形的填充和边框样式
