@@ -891,6 +891,46 @@ class View3D {
         return sampled.length === writeIndex ? sampled : sampled.slice(0, writeIndex);
     }
 
+    /**
+     * 获取采样的假肢三角形（用于2D投影）
+     * STL格式每3个顶点形成一个三角形，按顺序排列
+     * @param {number} maxTriangles - 最多采样的三角形数 (默认2000)
+     * @returns {Object|null} {positions: Float32Array, triangles: Uint32Array} 或 null
+     */
+    getSampledProsthesisTriangles(maxTriangles = 2000) {
+        if (!this.prosthesisGeometry || !this.prosthesisGeometry.attributes || !this.prosthesisGeometry.attributes.position) {
+            return null;
+        }
+
+        const positions = this.prosthesisGeometry.attributes.position.array;
+        const totalPoints = positions.length / 3;
+        const totalTriangles = totalPoints / 3;
+        if (totalTriangles === 0) return null;
+
+        // 计算采样步长（按三角形采样）
+        const step = Math.max(1, Math.floor(totalTriangles / maxTriangles));
+        const sampledTriangleCount = Math.ceil(totalTriangles / step);
+
+        // 采样三角形索引（每个三角形有3个顶点）
+        const sampledTriangles = new Uint32Array(sampledTriangleCount * 3);
+        let writeIndex = 0;
+
+        for (let t = 0; t < totalTriangles; t += step) {
+            // 三角形 t 的三个顶点索引
+            const v0 = t * 3;
+            const v1 = t * 3 + 1;
+            const v2 = t * 3 + 2;
+            sampledTriangles[writeIndex++] = v0;
+            sampledTriangles[writeIndex++] = v1;
+            sampledTriangles[writeIndex++] = v2;
+        }
+
+        return {
+            positions: positions,
+            triangles: sampledTriangles.length === writeIndex ? sampledTriangles : sampledTriangles.slice(0, writeIndex)
+        };
+    }
+
     _matrixFromTransform(rotation, translation) {
         if (!rotation || !translation) return new THREE.Matrix4();
         const r = rotation;

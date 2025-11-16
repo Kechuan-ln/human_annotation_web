@@ -110,16 +110,30 @@ class View2D {
     }
 
     setCameraParameters(K, dist, rvec, tvec) {
+        console.log('View2D: 设置摄像机参数 (原始值):', { K, dist, rvec, tvec });
+
         this.cameraK = K || null;
         this.cameraDist = dist || null;
         const rvecFlat = rvec ? this._flattenVector(rvec) : null;
         const tvecFlat = tvec ? this._flattenVector(tvec) : null;
+        console.log('View2D: rvec扁平化:', rvecFlat);
+        console.log('View2D: tvec扁平化:', tvecFlat);
+
         this.cameraR = rvecFlat ? this._rodriguesToMatrix(rvecFlat) : null;
         this.cameraT = tvecFlat ? tvecFlat : null;
+
+        console.log('View2D: 摄像机参数设置完成:', {
+            hasCameraK: !!this.cameraK,
+            hasCameraR: !!this.cameraR,
+            hasCameraT: !!this.cameraT,
+            cameraK: this.cameraK,
+            cameraR: this.cameraR,
+            cameraT: this.cameraT
+        });
     }
 
-    updateProsthesisOverlay(pointsArray) {
-        this.prosthesisOverlayPoints = pointsArray || null;
+    updateProsthesisOverlay(data) {
+        this.prosthesisOverlayPoints = data || null;
         this.render();
     }
 
@@ -129,23 +143,189 @@ class View2D {
     }
 
     drawProsthesisOverlay() {
-        if (!this.prosthesisOverlayPoints ||
-            !this.cameraK ||
-            !this.cameraR ||
-            !this.cameraT ||
-            !this.ctx) {
+        if (!this.prosthesisOverlayPoints) {
             return;
         }
 
+        // 检查必要参数
+        if (!this.cameraK || !this.cameraR || !this.cameraT || !this.ctx) {
+            console.warn('View2D: 假肢绘制失败 - 缺少摄像机参数或canvas:', {
+                hasK: !!this.cameraK,
+                hasR: !!this.cameraR,
+                hasT: !!this.cameraT,
+                hasCtx: !!this.ctx
+            });
+            return;
+        }
+
+        // 支持两种格式：旧格式（Float32Array 点数组）和新格式（{positions, triangles}）
+        const data = this.prosthesisOverlayPoints;
+        const isTriangleFormat = data && typeof data === 'object' && data.positions && data.triangles;
+
+        if (isTriangleFormat) {
+            // 新格式：绘制三角形网格
+            console.log(`View2D: 绘制三角形网格 (${data.triangles.length / 3}个三角形)`);
+            this._drawProsthesisTriangles(data);
+        } else {
+            // 旧格式：仅绘制点（向后兼容）
+            console.log(`View2D: 绘制点云 (${data.length / 3}个点)`);
+            this._drawProsthesisPoints(data);
+        }
+    }
+
+    /**
+     * 投影相机坐标系中的点（仅使用内参K）
+     *
+     * 关键：PnP已经将顶点从mesh本地坐标系转换到相机坐标系
+     * 所以这里只需要用内参矩阵K投影，不需要再应用外参
+     *
+     * @param {Array} point - [x, y, z] in camera frame
+     * @returns {Array} [u, v] in image frame, or null if behind camera
+     */
+    _projectPointFromCameraFrame(point) {
+        const [x, y, z] = point;
+
+        // 深度检查：Z必须为正（点在相机前方）
+        if (z <= 1e-3) {
+            return null;  // 点在相机后面或太近，无法投影
+        }
+
+        // 归一化坐标
+        let xn = x / z;
+        let yn = y / z;
+
+        // 应用径向和切向畸变
+        if (this.cameraDist && this.cameraDist.length >= 4) {
+            const k1 = this.cameraDist[0] || 0;
+            const k2 = this.cameraDist[1] || 0;
+            const p1 = this.cameraDist[2] || 0;
+            const p2 = this.cameraDist[3] || 0;
+            const k3 = this.cameraDist[4] || 0;
+
+            const r2 = xn * xn + yn * yn;
+            const radial = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
+            const xDist = xn * radial + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn);
+            const yDist = yn * radial + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn;
+
+            xn = xDist;
+            yn = yDist;
+        }
+
+        // 应用内参矩阵K投影到像素坐标
+        if (!this.cameraK) return null;
+
+        const fx = this.cameraK[0][0];
+        const fy = this.cameraK[1][1];
+        const cx = this.cameraK[0][2];
+        const cy = this.cameraK[1][2];
+
+        const u = fx * xn + cx;
+        const v = fy * yn + cy;
+
+        return [u, v];
+    }
+
+    /**
+     * 绘制假肢三角形网格（平滑表面）
+     */
+    _drawProsthesisTriangles(data) {
+        if (!data.positions || !data.triangles || !this.ctx) {
+            console.warn('View2D._drawProsthesisTriangles: 缺少数据', {
+                hasPositions: !!data.positions,
+                hasTriangles: !!data.triangles,
+                hasCtx: !!this.ctx
+            });
+            return;
+        }
+
+        const positions = data.positions;
+        const triangles = data.triangles;
+
+        console.log(`View2D: 开始绘制三角形，共${triangles.length / 3}个三角形，${positions.length / 3}个顶点`);
+
+        // 预先计算所有顶点的2D投影
+        const projected = [];
+        let validProjections = 0;
+        for (let i = 0; i < positions.length; i += 3) {
+            const point = [positions[i], positions[i + 1], positions[i + 2]];
+            // 使用相机坐标系投影方法（prosthesis顶点已经在相机坐标系中）
+            const proj = this._projectPointFromCameraFrame(point);
+            if (proj) {
+                // 从像素坐标转换到canvas坐标（与drawMarkers()相同的逻辑）
+                projected.push({
+                    x: proj[0] * this.scale,
+                    y: proj[1] * this.scale,
+                    valid: true
+                });
+                validProjections++;
+            } else {
+                projected.push({ valid: false });
+            }
+        }
+
+        console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点`);
+
+        // 设置三角形的填充和边框样式
+        const fillColor = '#ffaa00';
+        const strokeColor = '#ff8800';
+        this.ctx.fillStyle = fillColor;
+        this.ctx.strokeStyle = strokeColor;
+        this.ctx.globalAlpha = 0.5;  // 半透明填充
+        this.ctx.lineWidth = 0.5;
+
+        let drawnTriangles = 0;
+        // 绘制三角形
+        for (let i = 0; i < triangles.length; i += 3) {
+            const v0Idx = triangles[i];
+            const v1Idx = triangles[i + 1];
+            const v2Idx = triangles[i + 2];
+
+            // 越界检查
+            if (v0Idx >= projected.length || v1Idx >= projected.length || v2Idx >= projected.length) {
+                console.warn(`View2D: 三角形${i/3}的索引越界: ${v0Idx}, ${v1Idx}, ${v2Idx} (最大${projected.length-1})`);
+                continue;
+            }
+
+            const p0 = projected[v0Idx];
+            const p1 = projected[v1Idx];
+            const p2 = projected[v2Idx];
+
+            // 检查三个顶点是否都投影成功
+            if (!p0.valid || !p1.valid || !p2.valid) {
+                continue;
+            }
+
+            // 注意：这里不再进行canvas范围检查，因为一些边界顶点可能会被剪裁
+            // Canvas会自动剪裁超出边界的内容
+
+            // 绘制填充的三角形
+            this.ctx.beginPath();
+            this.ctx.moveTo(p0.x, p0.y);
+            this.ctx.lineTo(p1.x, p1.y);
+            this.ctx.lineTo(p2.x, p2.y);
+            this.ctx.closePath();
+            this.ctx.fill();
+            this.ctx.stroke();
+            drawnTriangles++;
+        }
+
+        console.log(`View2D: 成功绘制了${drawnTriangles}个三角形`);
+        this.ctx.globalAlpha = 1.0;
+    }
+
+    /**
+     * 绘制假肢点云（向后兼容旧格式）
+     */
+    _drawProsthesisPoints(pointsArray) {
         const color = '#ffaa00';
         this.ctx.fillStyle = color;
         this.ctx.globalAlpha = 0.6;
 
-        for (let i = 0; i < this.prosthesisOverlayPoints.length; i += 3) {
+        for (let i = 0; i < pointsArray.length; i += 3) {
             const point = [
-                this.prosthesisOverlayPoints[i],
-                this.prosthesisOverlayPoints[i + 1],
-                this.prosthesisOverlayPoints[i + 2]
+                pointsArray[i],
+                pointsArray[i + 1],
+                pointsArray[i + 2]
             ];
             const projected = this._projectPoint(point);
             if (!projected) continue;
@@ -165,11 +345,37 @@ class View2D {
 
     _projectPoint(point) {
         const [x, y, z] = point;
+
+        // 诊断日志（仅在第一次失败时打印）
+        if ((!this.cameraR || !this.cameraT || !this.cameraK) && !window._projectionDiagnosisPrinted) {
+            window._projectionDiagnosisPrinted = true;
+            console.warn('View2D._projectPoint: 摄像机参数未设置', {
+                hasCameraK: !!this.cameraK,
+                hasCameraR: !!this.cameraR,
+                hasCameraT: !!this.cameraT,
+                cameraK: this.cameraK,
+                cameraR: this.cameraR,
+                cameraT: this.cameraT
+            });
+        }
+
         if (!this.cameraR || !this.cameraT || !this.cameraK) return null;
 
         const X = this.cameraR[0][0] * x + this.cameraR[0][1] * y + this.cameraR[0][2] * z + this.cameraT[0];
         const Y = this.cameraR[1][0] * x + this.cameraR[1][1] * y + this.cameraR[1][2] * z + this.cameraT[1];
         const Z = this.cameraR[2][0] * x + this.cameraR[2][1] * y + this.cameraR[2][2] * z + this.cameraT[2];
+
+        // 诊断：检查Z值（深度）
+        if (!window._projectionZCheckPrinted && Z <= 1e-3) {
+            window._projectionZCheckPrinted = true;
+            console.warn('View2D._projectPoint: Z值太小（顶点在相机后面或太近）', {
+                point: [x, y, z],
+                Z: Z,
+                threshold: 1e-3,
+                cameraR_row2: this.cameraR ? this.cameraR[2] : null,
+                cameraT_z: this.cameraT ? this.cameraT[2] : null
+            });
+        }
 
         if (Z <= 1e-3) return null;
 

@@ -576,6 +576,7 @@ class App {
 
     async _applyProsthesisVisualization(transformResult) {
         if (!transformResult || !transformResult.rotation || !transformResult.translation) {
+            console.warn('App: 位姿数据无效，清空假肢可视化');
             await this._clearProsthesisVisualization();
             return;
         }
@@ -584,18 +585,43 @@ class App {
             await this.view3D.showProsthesisTransform(transformResult);
         }
 
-        if (this.view2D && this.view2D.updateProsthesisOverlay && this.view3D && this.view3D.getSampledProsthesisPoints) {
-            const sample = this.view3D.getSampledProsthesisPoints(2000);
-            if (sample) {
-                const transformedPoints = this._applyTransformToPoints(
-                    sample,
+        // 更新2D视图：传递三角形而不是点，以便绘制平滑的网格表面
+        if (this.view2D && this.view2D.updateProsthesisOverlay && this.view3D && this.view3D.getSampledProsthesisTriangles) {
+            const triangleData = this.view3D.getSampledProsthesisTriangles(2000);
+            console.log('App: 获取假肢三角形数据:', {
+                hasData: !!triangleData,
+                hasPositions: triangleData && !!triangleData.positions,
+                hasTriangles: triangleData && !!triangleData.triangles,
+                triangleCount: triangleData ? (triangleData.triangles.length / 3) : 0,
+                vertexCount: triangleData ? (triangleData.positions.length / 3) : 0
+            });
+
+            if (triangleData && triangleData.positions && triangleData.triangles) {
+                // 应用变换到所有位置（顶点）
+                const transformedPositions = this._applyTransformToPoints(
+                    triangleData.positions,
                     transformResult.rotation,
                     transformResult.translation
                 );
-                this.view2D.updateProsthesisOverlay(transformedPoints);
-            } else if (this.view2D.clearProsthesisOverlay) {
-                this.view2D.clearProsthesisOverlay();
+                console.log('App: 应用位姿变换完成，更新2D视图');
+                // 传递变换后的顶点和三角形索引到2D视图
+                this.view2D.updateProsthesisOverlay({
+                    positions: transformedPositions,
+                    triangles: triangleData.triangles
+                });
+            } else {
+                console.warn('App: 获取三角形数据失败，清空假肢可视化');
+                if (this.view2D.clearProsthesisOverlay) {
+                    this.view2D.clearProsthesisOverlay();
+                }
             }
+        } else {
+            console.warn('App: 缺少必要的方法或对象:', {
+                hasView2D: !!this.view2D,
+                hasUpdateMethod: this.view2D && !!this.view2D.updateProsthesisOverlay,
+                hasView3D: !!this.view3D,
+                hasGetTrianglesMethod: this.view3D && !!this.view3D.getSampledProsthesisTriangles
+            });
         }
     }
 
@@ -735,6 +761,10 @@ class App {
         if (this.registrationPanel) {
             this.registrationPanel.latestGlobalResult = this.latestGlobalResult;
         }
+
+        // 确保2D视图的摄像机参数已设置（这对加载保存的数据很重要）
+        console.log('App: 应用假肢数据，重新设置摄像机参数');
+        this.updateDatasetInfo();
 
         this.refreshProsthesisMarkersUI();
         this._applyFrameTransform(this.currentFrameIdx).catch(err => console.error('刷新假肢可视化失败:', err));
