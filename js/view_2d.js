@@ -112,7 +112,20 @@ class View2D {
     setCameraParameters(K, dist, rvec, tvec) {
         console.log('View2D: 设置摄像机参数 (原始值):', { K, dist, rvec, tvec });
 
-        this.cameraK = K || null;
+        // 深拷贝K矩阵，避免修改原始数据
+        let cameraK = K ? JSON.parse(JSON.stringify(K)) : null;
+
+        // 应用cam19特有的negative fx修正
+        // 这与后端Python代码中的修正一致：K[0, 0] = -K[0, 0]
+        if (cameraK && cameraK[0] && typeof cameraK[0][0] === 'number') {
+            console.log('View2D: 应用cam19的negative fx修正', {
+                beforeFx: cameraK[0][0],
+                afterFx: -cameraK[0][0]
+            });
+            cameraK[0][0] = -cameraK[0][0];
+        }
+
+        this.cameraK = cameraK;
         this.cameraDist = dist || null;
 
         // 保存后端的原始外参（用于对比诊断）
