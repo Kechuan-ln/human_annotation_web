@@ -619,8 +619,10 @@ class App {
             });
 
             if (triangleData && triangleData.positions && triangleData.triangles) {
-                // 应用变换到所有位置（顶点）
-                const transformedPositions = this._applyTransformToPoints(
+                // 关键修复：同时应用PnP变换和后端world→camera变换
+                // 这样假肢顶点的投影路径与markers一致：
+                // mesh_local → [PnP] → world → [backend rvec/tvec] → camera
+                const transformedPositions = this._applyPnPAndBackendTransforms(
                     triangleData.positions,
                     transformResult.rotation,
                     transformResult.translation
@@ -637,13 +639,13 @@ class App {
                         minMax.transformedMax[j] = Math.max(minMax.transformedMax[j], transformedPositions[i + j]);
                     }
                 }
-                console.log('App: 顶点范围诊断:', {
+                console.log('App: 顶点范围诊断 (使用PnP+后端双变换):', {
                     rawMin: minMax.rawMin,
                     rawMax: minMax.rawMax,
                     transformedMin: minMax.transformedMin,
                     transformedMax: minMax.transformedMax
                 });
-                console.log('App: 应用位姿变换完成，更新2D视图');
+                console.log('App: 应用双变换完成，更新2D视图');
                 // 传递变换后的顶点和三角形索引到2D视图
                 this.view2D.updateProsthesisOverlay({
                     positions: transformedPositions,
@@ -721,6 +723,77 @@ class App {
         } else {
             await this._clearProsthesisVisualization();
         }
+    }
+
+    /**
+     * 两步变换：mesh_local → world → camera
+     * 这与后端markers的投影路径一致
+     */
+    _applyPnPAndBackendTransforms(pointsArray, pnpRotation, pnpTranslation) {
+        if (!pointsArray || !pnpRotation || !pnpTranslation) return null;
+
+        // 第一步：PnP变换 (mesh_local → world)
+        const pnpRotMatrix = [
+            pnpRotation[0][0], pnpRotation[0][1], pnpRotation[0][2],
+            pnpRotation[1][0], pnpRotation[1][1], pnpRotation[1][2],
+            pnpRotation[2][0], pnpRotation[2][1], pnpRotation[2][2]
+        ];
+        const pnpTx = pnpTranslation[0];
+        const pnpTy = pnpTranslation[1];
+        const pnpTz = pnpTranslation[2];
+
+        // 第二步：后端变换 (world → camera) - 需要从view2D获取
+        const backendRvec = this.view2D && this.view2D.backendRvec ? this.view2D.backendRvec : null;
+        const backendTvec = this.view2D && this.view2D.backendTvec ? this.view2D.backendTvec : null;
+
+        let backendRotMatrix = null;
+        let backendTx = 0, backendTy = 0, backendTz = 0;
+
+        if (backendRvec && backendTvec) {
+            // 将后端的rvec转换为旋转矩阵
+            const backendRvecFlat = this.view2D._flattenVector(backendRvec);
+            if (backendRvecFlat) {
+                const backendRotMatrixObj = this.view2D._rodriguesToMatrix(backendRvecFlat);
+                backendRotMatrix = [
+                    backendRotMatrixObj[0][0], backendRotMatrixObj[0][1], backendRotMatrixObj[0][2],
+                    backendRotMatrixObj[1][0], backendRotMatrixObj[1][1], backendRotMatrixObj[1][2],
+                    backendRotMatrixObj[2][0], backendRotMatrixObj[2][1], backendRotMatrixObj[2][2]
+                ];
+            }
+            const backendTvecFlat = this.view2D._flattenVector(backendTvec);
+            if (backendTvecFlat) {
+                backendTx = backendTvecFlat[0];
+                backendTy = backendTvecFlat[1];
+                backendTz = backendTvecFlat[2];
+            }
+        }
+
+        const transformed = new Float32Array(pointsArray.length);
+
+        for (let i = 0; i < pointsArray.length; i += 3) {
+            const x = pointsArray[i];
+            const y = pointsArray[i + 1];
+            const z = pointsArray[i + 2];
+
+            // 第一步：PnP变换到世界坐标
+            let worldX = pnpRotMatrix[0] * x + pnpRotMatrix[1] * y + pnpRotMatrix[2] * z + pnpTx;
+            let worldY = pnpRotMatrix[3] * x + pnpRotMatrix[4] * y + pnpRotMatrix[5] * z + pnpTy;
+            let worldZ = pnpRotMatrix[6] * x + pnpRotMatrix[7] * y + pnpRotMatrix[8] * z + pnpTz;
+
+            // 第二步：后端变换到相机坐标（如果有后端参数）
+            if (backendRotMatrix) {
+                transformed[i] = backendRotMatrix[0] * worldX + backendRotMatrix[1] * worldY + backendRotMatrix[2] * worldZ + backendTx;
+                transformed[i + 1] = backendRotMatrix[3] * worldX + backendRotMatrix[4] * worldY + backendRotMatrix[5] * worldZ + backendTy;
+                transformed[i + 2] = backendRotMatrix[6] * worldX + backendRotMatrix[7] * worldY + backendRotMatrix[8] * worldZ + backendTz;
+            } else {
+                // 如果没有后端参数，仅返回世界坐标（用于诊断）
+                transformed[i] = worldX;
+                transformed[i + 1] = worldY;
+                transformed[i + 2] = worldZ;
+            }
+        }
+
+        return transformed;
     }
 
     _applyTransformToPoints(pointsArray, rotation, translation) {
