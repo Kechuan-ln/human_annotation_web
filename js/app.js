@@ -619,10 +619,8 @@ class App {
             });
 
             if (triangleData && triangleData.positions && triangleData.triangles) {
-                // 关键修复：同时应用PnP变换和后端world→camera变换
-                // 这样假肢顶点的投影路径与markers一致：
-                // mesh_local → [PnP] → world → [backend rvec/tvec] → camera
-                const transformedPositions = this._applyPnPAndBackendTransforms(
+                // 应用PnP变换（仅一步）
+                const transformedPositions = this._applyTransformToPoints(
                     triangleData.positions,
                     transformResult.rotation,
                     transformResult.translation
@@ -639,13 +637,13 @@ class App {
                         minMax.transformedMax[j] = Math.max(minMax.transformedMax[j], transformedPositions[i + j]);
                     }
                 }
-                console.log('App: 顶点范围诊断 (使用PnP+后端双变换):', {
+                console.log('App: 顶点范围诊断 (PnP单变换):', {
                     rawMin: minMax.rawMin,
                     rawMax: minMax.rawMax,
                     transformedMin: minMax.transformedMin,
                     transformedMax: minMax.transformedMax
                 });
-                console.log('App: 应用双变换完成，更新2D视图');
+                console.log('App: 应用PnP变换完成，更新2D视图');
                 // 传递变换后的顶点和三角形索引到2D视图
                 this.view2D.updateProsthesisOverlay({
                     positions: transformedPositions,
