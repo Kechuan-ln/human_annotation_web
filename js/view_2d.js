@@ -179,28 +179,37 @@ class View2D {
     }
 
     /**
-     * 投影相机坐标系中的点（仅使用内参K）
+     * 投影世界坐标的点（与markers投影方式相同）
      *
-     * 关键：PnP已经将顶点从mesh本地坐标系转换到相机坐标系
-     * 所以这里只需要用内参矩阵K投影，不需要再应用外参
+     * 坐标系转换管道（与后端cv2.projectPoints一致）：
+     * world → [R, T] → camera → [K, dist] → pixel
      *
-     * @param {Array} point - [x, y, z] in camera frame
+     * @param {Array} point - [x, y, z] in world frame
      * @returns {Array} [u, v] in image frame, or null if behind camera
      */
-    _projectPointFromCameraFrame(point) {
+    _projectPointFromWorldFrame(point) {
+        if (!this.cameraR || !this.cameraT || !this.cameraK) {
+            return null;
+        }
+
         const [x, y, z] = point;
 
+        // Step 1: 应用外参R/T从世界坐标转到相机坐标
+        // p_camera = R @ p_world + T
+        const x_cam = this.cameraR[0][0] * x + this.cameraR[0][1] * y + this.cameraR[0][2] * z + this.cameraT[0];
+        const y_cam = this.cameraR[1][0] * x + this.cameraR[1][1] * y + this.cameraR[1][2] * z + this.cameraT[1];
+        const z_cam = this.cameraR[2][0] * x + this.cameraR[2][1] * y + this.cameraR[2][2] * z + this.cameraT[2];
+
         // 深度检查：Z必须为正（点在相机前方）
-        // 阈值1e-3排除数值误差和几何背面
-        if (z <= 1e-3) {
+        if (z_cam <= 1e-3) {
             return null;  // 点在相机后面或太近，无法投影
         }
 
-        // 归一化坐标
-        let xn = x / z;
-        let yn = y / z;
+        // Step 2: 归一化坐标
+        let xn = x_cam / z_cam;
+        let yn = y_cam / z_cam;
 
-        // 应用径向和切向畸变
+        // Step 3: 应用畸变（径向和切向）
         if (this.cameraDist && this.cameraDist.length >= 4) {
             const k1 = this.cameraDist[0] || 0;
             const k2 = this.cameraDist[1] || 0;
@@ -217,7 +226,55 @@ class View2D {
             yn = yDist;
         }
 
-        // 应用内参矩阵K投影到像素坐标
+        // Step 4: 应用内参矩阵K投影到像素坐标
+        const fx = this.cameraK[0][0];
+        const fy = this.cameraK[1][1];
+        const cx = this.cameraK[0][2];
+        const cy = this.cameraK[1][2];
+
+        const u = fx * xn + cx;
+        const v = fy * yn + cy;
+
+        return [u, v];
+    }
+
+    /**
+     * 投影相机坐标系中的点（仅使用内参K）
+     * 备用方法，用于已经在相机坐标系中的点
+     *
+     * @param {Array} point - [x, y, z] in camera frame
+     * @returns {Array} [u, v] in image frame, or null if behind camera
+     */
+    _projectPointFromCameraFrame(point) {
+        const [x, y, z] = point;
+
+        // 深度检查：Z必须为正（点在相机前方）
+        if (z <= 1e-3) {
+            return null;
+        }
+
+        // 归一化坐标
+        let xn = x / z;
+        let yn = y / z;
+
+        // 应用畸变
+        if (this.cameraDist && this.cameraDist.length >= 4) {
+            const k1 = this.cameraDist[0] || 0;
+            const k2 = this.cameraDist[1] || 0;
+            const p1 = this.cameraDist[2] || 0;
+            const p2 = this.cameraDist[3] || 0;
+            const k3 = this.cameraDist[4] || 0;
+
+            const r2 = xn * xn + yn * yn;
+            const radial = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 * r2 * r2;
+            const xDist = xn * radial + 2 * p1 * xn * yn + p2 * (r2 + 2 * xn * xn);
+            const yDist = yn * radial + p1 * (r2 + 2 * yn * yn) + 2 * p2 * xn * yn;
+
+            xn = xDist;
+            yn = yDist;
+        }
+
+        // 应用内参矩阵K
         if (!this.cameraK) return null;
 
         const fx = this.cameraK[0][0];
@@ -280,23 +337,15 @@ class View2D {
         // 预先计算所有顶点的2D投影
         const projected = [];
         let validProjections = 0;
-        let rejectedByZ = 0;
+        let rejectedByDepth = 0;
         let projMin = [Infinity, Infinity], projMax = [-Infinity, -Infinity];
 
-        const Z_THRESHOLD = 1e-3;  // 与 _projectPointFromCameraFrame 一致
         for (let i = 0; i < positions.length; i += 3) {
             const point = [positions[i], positions[i + 1], positions[i + 2]];
-            const z = point[2];
 
-            // 检查Z值，提前拒绝不可见的顶点
-            if (z <= Z_THRESHOLD) {
-                projected.push({ valid: false });
-                rejectedByZ++;
-                continue;
-            }
-
-            // 使用相机坐标系投影方法（prosthesis顶点已经在相机坐标系中）
-            const proj = this._projectPointFromCameraFrame(point);
+            // 使用世界坐标投影方法（与markers投影方式一致）
+            // 假肢顶点经过PnP变换后在世界坐标系中
+            const proj = this._projectPointFromWorldFrame(point);
             if (proj) {
                 // 从像素坐标转换到canvas坐标（与drawMarkers()相同的逻辑）
                 const canvasX = proj[0] * this.scale;
@@ -313,10 +362,11 @@ class View2D {
                 validProjections++;
             } else {
                 projected.push({ valid: false });
+                rejectedByDepth++;
             }
         }
 
-        console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点 (Z值太小被拒绝: ${rejectedByZ})`);
+        console.log(`View2D: 成功投影了${validProjections}/${positions.length / 3}个顶点 (相机空间Z值无效被拒绝: ${rejectedByDepth})`);
         console.log('View2D: 投影像素范围:', { projMin, projMax, canvasSize: [this.canvasWidth, this.canvasHeight] });
 
         // 设置三角形的填充和边框样式
