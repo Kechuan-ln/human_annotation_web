@@ -114,6 +114,11 @@ class View2D {
 
         this.cameraK = K || null;
         this.cameraDist = dist || null;
+
+        // 保存后端的原始外参（用于对比诊断）
+        this.backendRvec = rvec;
+        this.backendTvec = tvec;
+
         const rvecFlat = rvec ? this._flattenVector(rvec) : null;
         const tvecFlat = tvec ? this._flattenVector(tvec) : null;
         console.log('View2D: rvec扁平化:', rvecFlat);

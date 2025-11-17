@@ -581,6 +581,28 @@ class App {
             return;
         }
 
+        // 诊断：对比 PnP 的 R/T 与后端外参
+        if (this.view2D && this.view2D.backendRvec && this.view2D.backendTvec) {
+            console.log('App: PnP变换诊断:', {
+                pnpRotation: transformResult.rotation,
+                pnpTranslation: transformResult.translation,
+                backendRvec: this.view2D.backendRvec,
+                backendTvec: this.view2D.backendTvec,
+                pnpTranslationMagnitude: Math.sqrt(
+                    transformResult.translation[0]**2 +
+                    transformResult.translation[1]**2 +
+                    transformResult.translation[2]**2
+                ),
+                backendTranslationMagnitude: (() => {
+                    const t = this.view2D.backendTvec;
+                    if (Array.isArray(t) && t.length >= 3) {
+                        return Math.sqrt(t[0]**2 + t[1]**2 + t[2]**2);
+                    }
+                    return 'N/A';
+                })()
+            });
+        }
+
         if (this.view3D && this.view3D.showProsthesisTransform) {
             await this.view3D.showProsthesisTransform(transformResult);
         }
