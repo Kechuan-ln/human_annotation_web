@@ -190,9 +190,11 @@ class View2D {
     _projectPointFromCameraFrame(point) {
         const [x, y, z] = point;
 
-        // 深度检查：Z必须为正（点在相机前方）
-        if (z <= 1e-3) {
-            return null;  // 点在相机后面或太近，无法投影
+        // 深度检查：Z必须足够大（点在相机前方且足够远）
+        // 使用10mm作为阈值，避免极端的投影放大
+        const Z_THRESHOLD = 10;  // 10mm
+        if (z <= Z_THRESHOLD) {
+            return null;  // 点在相机后面或太接近，无法投影
         }
 
         // 归一化坐标
@@ -253,11 +255,12 @@ class View2D {
         let negativeZCount = 0, tinyZCount = 0;
         const allZ = [];
 
+        const Z_THRESHOLD_DIAGNOSTIC = 10;  // 诊断用阈值，与投影一致
         for (let i = 0; i < positions.length; i += 3) {
             const z = positions[i + 2];
             allZ.push(z);
             if (z < 0) negativeZCount++;
-            if (z >= 0 && z <= 1e-3) tinyZCount++;
+            if (z >= 0 && z <= Z_THRESHOLD_DIAGNOSTIC) tinyZCount++;
 
             for (let j = 0; j < 3; j++) {
                 posMin[j] = Math.min(posMin[j], positions[i + j]);
@@ -281,12 +284,13 @@ class View2D {
         let rejectedByZ = 0;
         let projMin = [Infinity, Infinity], projMax = [-Infinity, -Infinity];
 
+        const Z_THRESHOLD = 10;  // 10mm - 与 _projectPointFromCameraFrame 一致
         for (let i = 0; i < positions.length; i += 3) {
             const point = [positions[i], positions[i + 1], positions[i + 2]];
             const z = point[2];
 
-            // 检查Z值，提前拒绝不可见的顶点
-            if (z <= 1e-3) {
+            // 检查Z值，提前拒绝不可见的顶点（Z必须 > 10mm）
+            if (z <= Z_THRESHOLD) {
                 projected.push({ valid: false });
                 rejectedByZ++;
                 continue;
