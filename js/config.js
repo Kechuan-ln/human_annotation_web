@@ -140,11 +140,11 @@ const VIEW_MESH = {
 
 const DATA_PATHS = {
     // Mocap CSV
-    MOCAP_CSV: '/Volumes/FastACIS/csl_11_5/csl-11.11/data1/cam19/mocap.csv',
+    MOCAP_CSV: '/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/mocap.csv',
 
     // 视频/图像
-    VIDEO: '/Volumes/FastACIS/csl_11_5/csl-11.11/data1/cam19/video.avi',
-    IMAGE_DIR: '/Volumes/FastACIS/csl_11_5/csl-11.11/data1/cam19/frames', // 如果转换成图像
+    VIDEO: '/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/video.avi',
+    IMAGE_DIR: '/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/frames', // 如果转换成图像
 
     // 相机标定
     INTRINSIC: '/Volumes/FastACIS/csl_11_5/csl-11.11/calibration/unified_intrinsic.json',

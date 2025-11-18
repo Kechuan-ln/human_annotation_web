@@ -16,6 +16,7 @@ import cv2
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
+import re
 
 
 class MocapDataLoader:
@@ -26,7 +27,8 @@ class MocapDataLoader:
                  intrinsic_json_path: str,
                  extrinsic_mcal_path: str,
                  camera_name: str = 'cam19',
-                 video_path: Optional[str] = None):
+                 video_path: Optional[str] = None,
+                 image_dir_path: Optional[str] = None):
         """
         初始化数据加载器
 
@@ -36,12 +38,14 @@ class MocapDataLoader:
             extrinsic_mcal_path: 外参mcal文件路径
             camera_name: 相机名称（默认'cam19'）
             video_path: 视频文件路径（可选）
+            image_dir_path: 图片序列目录路径（可选，如果video_path不可用则使用）
         """
         self.mocap_csv_path = Path(mocap_csv_path)
         self.intrinsic_json_path = Path(intrinsic_json_path)
         self.extrinsic_mcal_path = Path(extrinsic_mcal_path)
         self.camera_name = camera_name
         self.video_path = Path(video_path) if video_path else None
+        self.image_dir_path = Path(image_dir_path) if image_dir_path else None
 
         # 数据存储
         self.metadata = {}          # CSV元数据
@@ -56,8 +60,10 @@ class MocapDataLoader:
         self.rvec = None            # 旋转向量（3x1）
         self.tvec = None            # 平移向量（3x1）
 
-        # 视频相关
-        self.video_cap = None       # OpenCV VideoCapture对象
+        # 视频/图片相关
+        self.use_image_mode = False  # True表示使用图片模式，False表示视频模式
+        self.video_cap = None       # OpenCV VideoCapture对象（仅video模式）
+        self.image_sequence = []    # 图片文件列表，按帧号排序（仅image模式）
         self.video_fps = None       # 视频帧率
         self.video_total_frames = None  # 视频总帧数
         self.video_frame_cache = {}  # 视频帧图像缓存 {frame_idx: jpeg_bytes}
@@ -73,14 +79,16 @@ class MocapDataLoader:
         print(f"  Camera: {self.camera_name}")
         if self.video_path:
             print(f"  Video: {self.video_path}")
+        if self.image_dir_path:
+            print(f"  Image Dir: {self.image_dir_path}")
 
     def load_all(self):
         """加载所有数据"""
         print("\n开始加载数据...")
         self._load_mocap_metadata()
         self._load_camera_calibration()
-        if self.video_path:
-            self._load_video()
+        if self.video_path or self.image_dir_path:
+            self._load_video_or_images()
         print("✓ 数据加载完成！")
 
     def _load_mocap_metadata(self):
@@ -211,8 +219,21 @@ class MocapDataLoader:
 
         raise ValueError(f"相机 {self.camera_name} (CameraID={target_camera_id}) 不在外参文件中")
 
-    def _load_video(self):
-        """加载视频文件"""
+    def _load_video_or_images(self):
+        """加载视频文件或图片序列（自动检测）"""
+        # 优先尝试加载视频
+        if self.video_path and self.video_path.exists():
+            self._load_video_mode()
+        # 否则尝试加载图片目录
+        elif self.image_dir_path and self.image_dir_path.exists():
+            self._load_image_mode()
+        else:
+            print(f"    ✗ 视频和图片都不可用")
+            self.video_cap = None
+            self.image_sequence = []
+
+    def _load_video_mode(self):
+        """加载视频文件模式"""
         print("  加载视频文件...")
 
         if not self.video_path.exists():
@@ -234,6 +255,7 @@ class MocapDataLoader:
             video_width = int(self.video_cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             video_height = int(self.video_cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
+            self.use_image_mode = False
             print(f"    ✓ 视频加载成功")
             print(f"      分辨率: {video_width}x{video_height}")
             print(f"      帧率: {self.video_fps} FPS")
@@ -242,6 +264,57 @@ class MocapDataLoader:
         except Exception as e:
             print(f"    ✗ 视频加载失败: {e}")
             self.video_cap = None
+
+    def _load_image_mode(self):
+        """加载图片序列模式"""
+        print("  加载图片序列...")
+
+        if not self.image_dir_path.exists():
+            print(f"    ✗ 图片目录不存在: {self.image_dir_path}")
+            self.image_sequence = []
+            return
+
+        try:
+            # 查找所有图片文件（支持.png, .jpg, .jpeg）
+            image_files = []
+            for ext in ['*.png', '*.jpg', '*.jpeg', '*.PNG', '*.JPG', '*.JPEG']:
+                image_files.extend(self.image_dir_path.glob(ext))
+
+            if not image_files:
+                print(f"    ✗ 图片目录中没有找到图片文件: {self.image_dir_path}")
+                self.image_sequence = []
+                return
+
+            # 按文件名排序（支持 frame_00001.png 或 0001.png 等格式）
+            def extract_frame_number(filepath):
+                """从文件名中提取帧号"""
+                match = re.search(r'(\d+)', filepath.stem)
+                return int(match.group(1)) if match else 0
+
+            image_files.sort(key=extract_frame_number)
+            self.image_sequence = image_files
+
+            # 读取第一张图片获取分辨率
+            first_image = cv2.imread(str(image_files[0]))
+            if first_image is not None:
+                height, width = first_image.shape[:2]
+            else:
+                height, width = 0, 0
+
+            # 设置帧率和总帧数
+            self.video_fps = 120.0  # 默认帧率（来自mocap）
+            self.video_total_frames = len(image_files)
+            self.use_image_mode = True
+
+            print(f"    ✓ 图片序列加载成功")
+            print(f"      总图片数: {self.video_total_frames}")
+            if height > 0 and width > 0:
+                print(f"      分辨率: {width}x{height}")
+            print(f"      帧率: {self.video_fps} FPS")
+
+        except Exception as e:
+            print(f"    ✗ 图片加载失败: {e}")
+            self.image_sequence = []
 
     def get_frame_data(self, frame_idx: int) -> Dict:
         """
@@ -359,7 +432,7 @@ class MocapDataLoader:
 
     def get_video_frame(self, frame_idx: int) -> Optional[np.ndarray]:
         """
-        获取指定帧的视频图像
+        获取指定帧的视频图像（支持视频模式和图片模式）
 
         Args:
             frame_idx: 帧索引（0-based）
@@ -367,28 +440,38 @@ class MocapDataLoader:
         Returns:
             BGR格式的图像numpy数组，如果失败则返回None
         """
-        if self.video_cap is None:
-            return None
-
-        if frame_idx < 0 or frame_idx >= self.video_total_frames:
-            print(f"警告: 帧索引 {frame_idx} 超出范围 [0, {self.video_total_frames})")
+        if self.video_total_frames is None or frame_idx < 0 or frame_idx >= self.video_total_frames:
+            if self.video_total_frames is not None:
+                print(f"警告: 帧索引 {frame_idx} 超出范围 [0, {self.video_total_frames})")
             return None
 
         try:
-            # 设置视频位置到指定帧
-            self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            # 模式1：从视频文件读取
+            if not self.use_image_mode and self.video_cap is not None:
+                self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame = self.video_cap.read()
+                if not ret or frame is None:
+                    print(f"警告: 无法读取视频帧 {frame_idx}")
+                    return None
+                return frame
 
-            # 读取帧
-            ret, frame = self.video_cap.read()
+            # 模式2：从图片序列读取
+            elif self.use_image_mode and self.image_sequence:
+                if frame_idx >= len(self.image_sequence):
+                    print(f"警告: 图片索引 {frame_idx} 超出范围 [0, {len(self.image_sequence)-1})")
+                    return None
+                image_path = self.image_sequence[frame_idx]
+                frame = cv2.imread(str(image_path))
+                if frame is None:
+                    print(f"警告: 无法读取图片 {image_path}")
+                    return None
+                return frame
 
-            if not ret or frame is None:
-                print(f"警告: 无法读取帧 {frame_idx}")
+            else:
                 return None
 
-            return frame
-
         except Exception as e:
-            print(f"错误: 读取视频帧 {frame_idx} 失败: {e}")
+            print(f"错误: 读取帧 {frame_idx} 失败: {e}")
             return None
 
     def get_video_frame_jpeg(self, frame_idx: int, quality: int = 50, scale: float = 0.5) -> Optional[bytes]:
@@ -459,13 +542,15 @@ class MocapDataLoader:
             'tvec': self.tvec.tolist() if self.tvec is not None else None
         }
 
-        # 添加视频信息（如果有）
-        if self.video_cap is not None:
+        # 添加视频/图片信息（如果有）
+        if self.video_cap is not None or self.use_image_mode:
             info['has_video'] = True
+            info['video_mode'] = 'image_sequence' if self.use_image_mode else 'video_file'
             info['video_fps'] = self.video_fps
             info['video_total_frames'] = self.video_total_frames
         else:
             info['has_video'] = False
+            info['video_mode'] = None
 
         return info
 
@@ -474,17 +559,25 @@ class MocapDataLoader:
 _data_loader = None
 
 def get_data_loader() -> MocapDataLoader:
-    """获取全局数据加载器实例"""
+    """获取全局数据加载器实例
+
+    支持两种数据源：
+    1. 视频模式 (AVI视频文件)
+    2. 图片模式 (图片序列目录)
+
+    自动检测：优先使用视频，如果不存在则尝试图片目录
+    """
     global _data_loader
 
     if _data_loader is None:
         # 使用配置路径初始化
         _data_loader = MocapDataLoader(
-            mocap_csv_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data1/cam19/mocap.csv',
+            mocap_csv_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/mocap.csv',
             intrinsic_json_path='/Volumes/FastACIS/csl_11_5/csl-11.11/calibration/unified_intrinsic.json',
             extrinsic_mcal_path='/Volumes/FastACIS/csl_11_5/csl-11.11/calibration/primecolor.mcal',
             camera_name='cam19',
-            video_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data1/cam19/video.avi'
+            video_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/video.avi',
+            image_dir_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/frames'  # 如果video不存在则使用
         )
         _data_loader.load_all()
 
