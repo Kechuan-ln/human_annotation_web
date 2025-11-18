@@ -249,8 +249,8 @@ class RegistrationPanel {
 
     async _handleComputePnP() {
         if (!this.prosthesisManager) return;
-        const correspondences = this._getCorrespondences();
-        if (correspondences.length < this.minPnP) return;
+        const allCorrespondences = this._getCorrespondences();
+        if (allCorrespondences.length < this.minPnP) return;
 
         if (this.pnpStatusEl) {
             this.pnpStatusEl.textContent = '⏳ 计算中...';
@@ -260,14 +260,55 @@ class RegistrationPanel {
         }
 
         try {
+            // [新增] 临时过滤：只使用当前frame中有效的对应点
+            const markers3D = this.prosthesisManager.currentMarkers3D || [];
+            const validCorrespondences = allCorrespondences.filter(corr => {
+                const markerIdx = corr.marker_idx !== undefined ? corr.marker_idx : corr.marker_index;
+                const marker3d = markers3D[markerIdx];
+                return marker3d !== null && marker3d !== undefined;
+            });
+
+            // [新增] 检查有效对应点数量
+            if (validCorrespondences.length < this.minPnP) {
+                const status = this.app && this.app.currentFrameCorrespondenceStatus
+                    ? this.app.currentFrameCorrespondenceStatus
+                    : { validCount: validCorrespondences.length, totalCount: allCorrespondences.length };
+
+                const errorMsg =
+                    `❌ 对应点不足！\n\n` +
+                    `当前frame有效对应点: ${validCorrespondences.length}/${this.minPnP} (需要≥${this.minPnP}个)\n` +
+                    `总对应点: ${status.totalCount}, 被遮挡: ${status.totalCount - validCorrespondences.length}\n\n` +
+                    `解决方案:\n` +
+                    `1. 选择markers更清晰可见的frame\n` +
+                    `2. 或添加新的对应点\n` +
+                    `3. 移除被遮挡对应点（可选）`;
+
+                if (this.pnpStatusEl) {
+                    this.pnpStatusEl.textContent = '⚠️ 对应点不足（遮挡）';
+                }
+                alert(errorMsg);
+                this._updateButtonsState();
+                return;
+            }
+
+            // [新增] 刷新marker坐标：使用当前frame的marker 3D坐标，而不是存储的旧坐标
+            // 这样即使marker在不同frame中位置不同，也能使用最新坐标进行配准
+            const refreshedCorrespondences = validCorrespondences.map(corr => {
+                const markerIdx = corr.marker_idx !== undefined ? corr.marker_idx : corr.marker_index;
+                const currentMarker3D = markers3D[markerIdx];  // 获取当前frame的marker坐标
+
+                return {
+                    marker_idx: markerIdx,
+                    marker_index: markerIdx,
+                    marker_3d: currentMarker3D,  // ✓ 使用当前frame的坐标（而非存储的旧坐标）
+                    mesh_point_3d: corr.mesh_point_3d,  // mesh对应点保持不变
+                    mesh_vertex_idx: corr.mesh_vertex_idx
+                };
+            });
+
             // 确保发送到后端的是毫米(mm)坐标
             const payload = {
-                correspondences: correspondences.map(corr => ({
-                    marker_idx: corr.marker_idx,
-                    marker_3d: corr.marker_3d, // mm
-                    mesh_point_3d: corr.mesh_point_3d, // 已在PM中转换为mm
-                    mesh_vertex_idx: corr.mesh_vertex_idx
-                })),
+                correspondences: refreshedCorrespondences,
                 frame_idx: this.prosthesisManager.currentFrameIdx
             };
 
@@ -291,6 +332,15 @@ class RegistrationPanel {
                     this.pnpStatusEl.textContent = `✅ ${rmseText}`;
                 }
 
+                // [新增] 显示PnP使用了多少对应点的详细信息
+                if (validCorrespondences.length < allCorrespondences.length) {
+                    console.info(
+                        `✓ PnP计算成功 (部分对应点可用)\n` +
+                        `使用对应点: ${validCorrespondences.length}/${allCorrespondences.length}\n` +
+                        `被遮挡: ${allCorrespondences.length - validCorrespondences.length}个`
+                    );
+                }
+
                 if (this.app && typeof this.app.handlePnPResult === 'function') {
                     this.app.handlePnPResult(result.data);
                 }
@@ -302,6 +352,7 @@ class RegistrationPanel {
                 if (this.pnpStatusEl) {
                     this.pnpStatusEl.textContent = `⚠️ ${message}`;
                 }
+                console.error('PnP计算错误:', result);
             }
         } catch (error) {
             console.error('RegistrationPanel: PnP计算失败', error);

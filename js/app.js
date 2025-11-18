@@ -449,6 +449,8 @@ class App {
 
                 if (this.prosthesisManager) {
                     this.prosthesisManager.updateFrameData(frameData.markers_3d, actualFrameIdx);
+                    // [新增] 检查并报告对应点有效性（但不删除）
+                    this._checkProsthesisCorrespondenceValidity(frameData.markers_3d, actualFrameIdx);
                 }
             }
 
@@ -711,6 +713,52 @@ class App {
             ];
         }
         return null;
+    }
+
+    /**
+     * 检查假肢对应点在当前frame的有效性
+     * 统计无效对应点但不删除（临时过滤方案）
+     */
+    _checkProsthesisCorrespondenceValidity(markers3D, frameIdx) {
+        if (!this.prosthesisManager) return;
+
+        const allCorrespondences = this.prosthesisManager.correspondences || [];
+        if (allCorrespondences.length === 0) return;
+
+        // 统计有效/无效对应点（但不修改原始状态）
+        let validCount = 0;
+        let invalidCount = 0;
+        const invalidMarkers = [];
+
+        for (const corr of allCorrespondences) {
+            const markerIdx = corr.marker_idx !== undefined ? corr.marker_idx : corr.marker_index;
+            const marker3d = markers3D[markerIdx];
+
+            if (marker3d !== null && marker3d !== undefined) {
+                validCount++;
+            } else {
+                invalidCount++;
+                invalidMarkers.push(markerIdx);
+            }
+        }
+
+        // 保存临时状态用于UI和PnP计算（不修改原始对应点）
+        this.currentFrameCorrespondenceStatus = {
+            frameIdx: frameIdx,
+            validCount: validCount,
+            invalidCount: invalidCount,
+            totalCount: allCorrespondences.length,
+            invalidMarkers: invalidMarkers
+        };
+
+        // 只在有对应点被遮挡时显示警告
+        if (invalidCount > 0) {
+            console.warn(
+                `⚠️ Frame ${frameIdx}: ${invalidCount}/${allCorrespondences.length} 个对应点被遮挡\n` +
+                `Markers: [${invalidMarkers.join(', ')}]\n` +
+                `有效对应点: ${validCount}/${allCorrespondences.length}`
+            );
+        }
     }
 
     async _applyFrameTransform(frameIdx) {

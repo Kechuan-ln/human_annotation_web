@@ -234,6 +234,57 @@ def compute_pnp():
             except Exception as _:
                 pass
 
+        # [新增] 首先检查所有对应点的有效性，并过滤掉无效的对应点
+        valid_correspondences = []
+        invalid_correspondences = []
+
+        for i, corr in enumerate(correspondences):
+            # 期望前端发送 marker_index (索引)
+            marker_idx = corr.get('marker_index')
+            if marker_idx is None:
+                marker_idx = corr.get('marker_idx')  # 兼容 'marker_idx'
+
+            if marker_idx is None:
+                invalid_correspondences.append((i, 'Missing marker_index'))
+                continue
+
+            try:
+                idx = int(marker_idx)
+                if not (0 <= idx < len(markers_3d_all)):
+                    invalid_correspondences.append((i, f'Invalid marker_index: {idx}'))
+                    continue
+
+                # 检查marker在当前frame是否为有效（非null）
+                marker_pt = markers_3d_all[idx]
+                if marker_pt is None:
+                    invalid_correspondences.append((i, f'Marker at index {idx} is null (occluded)'))
+                    continue
+
+                # 该对应点有效，添加到有效列表
+                valid_correspondences.append(corr)
+            except (TypeError, ValueError) as exc:
+                invalid_correspondences.append((i, str(exc)))
+                continue
+
+        # 检查是否有足够的有效对应点
+        if len(valid_correspondences) < 3:
+            invalid_indices = [i for i, _ in invalid_correspondences]
+            invalid_reasons = [reason for _, reason in invalid_correspondences]
+            return jsonify({
+                'status': 'error',
+                'message': (
+                    f'Not enough valid correspondences for PnP (got {len(valid_correspondences)}, need ≥3). '
+                    f'{len(invalid_correspondences)} correspondence(ies) are invalid due to occlusion or other issues.'
+                ),
+                'valid_count': len(valid_correspondences),
+                'invalid_count': len(invalid_correspondences),
+                'invalid_indices': invalid_indices,
+                'invalid_reasons': invalid_reasons
+            }), 400
+
+        # [继续处理] 现在使用有效的对应点
+        correspondences = valid_correspondences
+
         for i, corr in enumerate(correspondences):
             # 期望前端发送 mesh_point_3d (3D坐标)
             mesh_pt_raw = corr.get('mesh_point_3d')
@@ -244,20 +295,9 @@ def compute_pnp():
             marker_idx = corr.get('marker_index')
             if marker_idx is None:
                 marker_idx = corr.get('marker_idx')  # 兼容 'marker_idx'
-            if marker_idx is None:
-                raise ValueError('Missing "marker_index" in correspondence.')
 
-            try:
-                idx = int(marker_idx)
-                if not (0 <= idx < len(markers_3d_all)):
-                    raise ValueError(f'Invalid marker_index: {idx}')
-
-                # 从 "Camera" 坐标系列表中查找 marker
-                marker_pt = markers_3d_all[idx]
-                if marker_pt is None:
-                    raise ValueError(f'Marker at index {idx} is null (occluded?)')
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f'Error processing marker_index: {exc}')
+            idx = int(marker_idx)
+            marker_pt = markers_3d_all[idx]
 
             if len(mesh_pt_raw) != 3:
                 raise ValueError('mesh_point_3d must have 3 components')

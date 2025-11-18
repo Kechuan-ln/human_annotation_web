@@ -28,7 +28,8 @@ class MocapDataLoader:
                  extrinsic_mcal_path: str,
                  camera_name: str = 'cam19',
                  video_path: Optional[str] = None,
-                 image_dir_path: Optional[str] = None):
+                 image_dir_path: Optional[str] = None,
+                 mocap_json_dir_path: Optional[str] = None):
         """
         初始化数据加载器
 
@@ -39,6 +40,7 @@ class MocapDataLoader:
             camera_name: 相机名称（默认'cam19'）
             video_path: 视频文件路径（可选）
             image_dir_path: 图片序列目录路径（可选，如果video_path不可用则使用）
+            mocap_json_dir_path: Mocap JSON帧目录路径（可选，O(1)快速访问）
         """
         self.mocap_csv_path = Path(mocap_csv_path)
         self.intrinsic_json_path = Path(intrinsic_json_path)
@@ -46,6 +48,7 @@ class MocapDataLoader:
         self.camera_name = camera_name
         self.video_path = Path(video_path) if video_path else None
         self.image_dir_path = Path(image_dir_path) if image_dir_path else None
+        self.mocap_json_dir_path = Path(mocap_json_dir_path) if mocap_json_dir_path else None
 
         # 数据存储
         self.metadata = {}          # CSV元数据
@@ -77,6 +80,8 @@ class MocapDataLoader:
         print(f"  Intrinsic: {self.intrinsic_json_path}")
         print(f"  Extrinsic: {self.extrinsic_mcal_path}")
         print(f"  Camera: {self.camera_name}")
+        if self.mocap_json_dir_path:
+            print(f"  Mocap JSON Dir: {self.mocap_json_dir_path}")
         if self.video_path:
             print(f"  Video: {self.video_path}")
         if self.image_dir_path:
@@ -333,8 +338,12 @@ class MocapDataLoader:
         if frame_idx in self.frames_cache:
             return self.frames_cache[frame_idx]
 
-        # 从CSV读取该帧数据
-        markers_3d = self._read_frame_from_csv(frame_idx)
+        # 优先从JSON读取（快速O(1)访问）
+        # 如果JSON不可用，回退到CSV读取
+        if self.mocap_json_dir_path and self.mocap_json_dir_path.exists():
+            markers_3d = self._read_frame_from_json(frame_idx)
+        else:
+            markers_3d = self._read_frame_from_csv(frame_idx)
 
         # 计算2D投影
         markers_2d = self._project_markers_to_2d(markers_3d)
@@ -349,6 +358,36 @@ class MocapDataLoader:
 
         self.frames_cache[frame_idx] = frame_data
         return frame_data
+
+    def _read_frame_from_json(self, frame_idx: int) -> List[Optional[List[float]]]:
+        """
+        从JSON文件读取指定帧的marker 3D位置（O(1)快速访问）
+
+        Args:
+            frame_idx: 帧索引（0-based）
+
+        Returns:
+            List of [x, y, z] or None（如果marker未检测到）
+        """
+        try:
+            # 构建JSON文件名（格式：frame_00000.json）
+            json_path = self.mocap_json_dir_path / f'frame_{frame_idx:05d}.json'
+
+            if not json_path.exists():
+                # 文件不存在，回退到CSV读取
+                return self._read_frame_from_csv(frame_idx)
+
+            # 读取JSON文件
+            with open(json_path, 'r') as f:
+                frame_data = json.load(f)
+
+            # 提取markers_3d数组
+            markers_3d = frame_data.get('markers_3d', [])
+            return markers_3d
+
+        except Exception as e:
+            print(f"警告: 读取JSON帧 {frame_idx} 失败: {e}，回退到CSV读取")
+            return self._read_frame_from_csv(frame_idx)
 
     def _read_frame_from_csv(self, frame_idx: int) -> List[Optional[List[float]]]:
         """
@@ -561,11 +600,12 @@ _data_loader = None
 def get_data_loader() -> MocapDataLoader:
     """获取全局数据加载器实例
 
-    支持两种数据源：
-    1. 视频模式 (AVI视频文件)
-    2. 图片模式 (图片序列目录)
+    支持多种数据源：
+    1. JSON帧模式 (individual frame_XXXXX.json) - 最快O(1)访问
+    2. 视频模式 (AVI视频文件)
+    3. 图片模式 (图片序列目录)
 
-    自动检测：优先使用视频，如果不存在则尝试图片目录
+    优先级：JSON > 视频 > 图片
     """
     global _data_loader
 
@@ -576,6 +616,7 @@ def get_data_loader() -> MocapDataLoader:
             intrinsic_json_path='/Volumes/FastACIS/csl_11_5/csl-11.11/calibration/unified_intrinsic.json',
             extrinsic_mcal_path='/Volumes/FastACIS/csl_11_5/csl-11.11/calibration/primecolor.mcal',
             camera_name='cam19',
+            mocap_json_dir_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/mocap_json',  # O(1)快速访问
             video_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/video.avi',
             image_dir_path='/Volumes/FastACIS/csl_11_5/csl-11.11/data2/cam19/frames'  # 如果video不存在则使用
         )
